@@ -1,0 +1,54 @@
+{
+  "name": "best-tempmail",
+  "version": "1.0.0",
+  "description": "Disposable email inboxes for automated testing. Create inboxes, wait for mail, extract verification codes.",
+  "keywords": [
+    "temp-mail",
+    "tempmail",
+    "disposable-email",
+    "email-testing",
+    "otp",
+    "verification-code",
+    "e2e-testing",
+    "playwright",
+    "cypress",
+    "qa"
+  ],
+  "homepage": "https://best-tempmail.com/api",
+  "bugs": {
+    "url": "https://best-tempmail.com/contact"
+  },
+  "license": "MIT",
+  "author": "Best Temp Mail",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node scripts/rename-esm.js",
+    "test": "node test/smoke.js",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.1",
+    "typescript": "^5.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mbilalawan926-sys/best-tempmail-node"
+  }
+}
