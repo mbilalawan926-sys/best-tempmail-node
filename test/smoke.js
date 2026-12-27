@@ -33,10 +33,9 @@ const BASE = "http://127.0.0.1:4991/v1";
   const pm = await pro.getMessage(inbox.address, "msg1");
   check(pm.attachments[0].downloadable === true, "pro sees downloadable:true");
 
-  // wait: mock returns timeout first, then a message
-  check((await free.waitForMessage(inbox.address, { timeout: 5 })) === null, "waitForMessage returns null on timeout");
+  // wait: the message is already in the inbox, so it comes back at once
   const got = await free.waitForMessage(inbox.address, { timeout: 5 });
-  check(got?.id === "msg1", "waitForMessage returns the message", got?.subject);
+  check(got?.id === "msg1", "waitForMessage returns mail that already arrived", got?.subject);
 
   // typed errors
   try { await free.getOtp(inbox.address, "msg1"); check(false, "free blocked from OTP"); }

@@ -21,7 +21,7 @@ const inbox = await client.createInbox();
 console.log(inbox.address); // abc1234@dextde.site
 
 // trigger your signup flow with that address, then:
-const message = await client.waitForMessage(inbox.address, { timeout: 55 });
+const message = await client.waitForMessage(inbox.address);
 console.log(message?.subject);
 ```
 
@@ -35,7 +35,7 @@ const client = new TempMail({ apiKey: process.env.BTM_API_KEY });
 const inbox = await client.createInbox();
 await signUpWithEmail(inbox.address);
 
-const result = await client.waitForOtp(inbox.address, { timeout: 55 });
+const result = await client.waitForOtp(inbox.address);
 await enterCode(result!.code);
 ```
 
@@ -56,7 +56,7 @@ test("user can sign up and verify their email", async ({ page }) => {
   await page.fill("#email", inbox.address);
   await page.click("#submit");
 
-  const otp = await mail.waitForOtp(inbox.address, { timeout: 55 });
+  const otp = await mail.waitForOtp(inbox.address);
   expect(otp?.code).toBeTruthy();
 
   await page.fill("#code", otp!.code!);
@@ -67,20 +67,45 @@ test("user can sign up and verify their email", async ({ page }) => {
 
 ## Waiting for mail
 
-`waitForMessage` holds one connection open until mail arrives, instead of polling in a loop. It returns `null` on timeout rather than throwing, because nothing has gone wrong: the mail just has not arrived yet.
+`waitForMessage` replaces a polling loop with one call. It returns `null` on timeout rather than throwing, because nothing has gone wrong: the mail just has not arrived yet.
 
 ```ts
 const message = await client.waitForMessage(inbox.address, {
-  timeout: 55,        // seconds, capped at 55 by the server
-  since: lastSeenId,  // optional: return the first message that is not this one
+  timeout: 120,          // seconds in total, default 60, honoured in full
+  subject: "verify",     // optional filters, see below
+  since: lastSeenId,     // optional: skip the message you already handled
 });
 
 if (message === null) {
   // nothing arrived in time
 }
+
+// Or straight to the code. Throws NoMessageError / ExtractionError
+// instead of handing back an empty value.
+const code = await client.waitForCode(inbox.address, { from: "github" });
 ```
 
-Without `since`, anything already in the inbox when the call starts is treated as seen, so you only get genuinely new mail.
+What the wait does for you:
+
+- **Mail that already arrived counts.** In a test the email often lands before the wait starts. The client looks at the inbox first, then waits.
+- **Your timeout is honoured in full.** The server holds one request for up to 55 seconds; the client keeps waiting across as many as it takes.
+- **Filters work.** With any filter, the client polls the filtered listing every 2 seconds, because the server's long poll cannot filter.
+- **Parallel tests do not fail on a busy key.** A short `429` (too many waits open on one key) pauses for its `Retry-After` and keeps waiting. A long one, such as the free tier's daily limit, is thrown at once as a `RateLimitError`.
+
+### Search filters
+
+`listMessages` and every wait method accept the same filters:
+
+```ts
+await client.listMessages(inbox.address, {
+  from: "github", subject: "verify", to: "+signup", body: "click",
+  excludeFrom: "newsletter", excludeSubject: "welcome",
+  attachmentName: "invoice", attachmentType: "pdf",
+  hasAttachments: true, hasCode: true, hasLink: false,
+  sinceTime: "2026-12-27T10:00:00Z", until: "2026-12-28T00:00:00Z",
+  order: "oldest", limit: 50, offset: 0,
+});
+```
 
 ## Reading messages
 

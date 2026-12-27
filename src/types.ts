@@ -134,13 +134,49 @@ export interface RateLimit {
   reset: number;
 }
 
-export interface WaitOptions {
-  /** Seconds to hold the connection open. Clamped server-side to 55. */
+/**
+ * Search filters. Text filters match case-insensitively as substrings.
+ * Encode nothing yourself: the client does it.
+ */
+export interface MessageFilters {
+  from?: string;
+  subject?: string;
+  /** Matches sender, subject or body. */
+  q?: string;
+  /** Matches the To address, e.g. "+signup" for plus-addressed mail. */
+  to?: string;
+  body?: string;
+  excludeFrom?: string;
+  excludeSubject?: string;
+  attachmentName?: string;
+  /** Extension or MIME fragment, e.g. "pdf". */
+  attachmentType?: string;
+  hasAttachments?: boolean;
+  hasCode?: boolean;
+  hasLink?: boolean;
+  /** ISO 8601 time; only mail received at or after it. */
+  sinceTime?: string;
+  /** ISO 8601 time; only mail received before it. */
+  until?: string;
+}
+
+export interface ListOptions extends MessageFilters {
+  /** 1 to 200, default 100. */
+  limit?: number;
+  offset?: number;
+  order?: "newest" | "oldest";
+}
+
+export interface WaitOptions extends MessageFilters {
+  /**
+   * Seconds to wait in total, default 60. Honoured in full: the client keeps
+   * waiting across as many requests as it takes.
+   */
   timeout?: number;
   /**
-   * Return the first message that is not this id. Without it, messages
-   * already present when the call starts are treated as seen, so only new
-   * mail is returned.
+   * Ignore the message with this id, typically the last one you handled.
+   * Mail that arrived before the call is otherwise returned too: in a test
+   * the email often wins the race against the wait.
    */
   since?: string;
 }

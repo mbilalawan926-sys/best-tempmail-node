@@ -93,3 +93,25 @@ export class TimeoutError extends TempMailError {
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
+
+/** No matching message arrived within the timeout (thrown by waitForCode). */
+export class NoMessageError extends TempMailError {
+  constructor(message: string) {
+    super(message);
+    this.name = "NoMessageError";
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/** A message arrived but held no code the extractor could trust. */
+export class ExtractionError extends TempMailError {
+  readonly messageId: string;
+  readonly confidence: string;
+  constructor(message: string, messageId: string, confidence: string) {
+    super(message);
+    this.name = "ExtractionError";
+    this.messageId = messageId;
+    this.confidence = confidence;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}

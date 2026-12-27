@@ -1,19 +1,48 @@
 import type {
   TempMailOptions, Inbox, MessageSummary, Message, OtpResult,
   AttachmentFile, WebhookRegistration, WebhookInfo, RateLimit,
-  WaitOptions, CreateInboxOptions,
+  WaitOptions, CreateInboxOptions, ListOptions, MessageFilters,
 } from "./types.js";
 import {
   TempMailError, AuthenticationError, PaymentRequiredError,
-  NotFoundError, RateLimitError, TimeoutError,
+  NotFoundError, RateLimitError, TimeoutError, NoMessageError, ExtractionError,
 } from "./errors.js";
 
 const DEFAULT_BASE_URL = "https://api.best-tempmail.com/v1";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RETRIES = 2;
 
-/** Server clamps waits to 55s; sending more just wastes a round trip. */
-const MAX_WAIT_SECONDS = 55;
+/** One long poll asks for at most 50s; the server holds it for up to 55. */
+const MAX_SERVER_WAIT = 50;
+/** With a filter the long poll cannot help, so the listing is polled this often. */
+const POLL_INTERVAL_MS = 2000;
+/** A 429 inside a wait with no Retry-After pauses this long (seconds). */
+const DEFAULT_BACKOFF = 5;
+/** A longer Retry-After is a real limit (the free-tier cap, say) and is thrown. */
+const MAX_BACKOFF = 30;
+
+const FILTER_PARAMS: Array<[keyof MessageFilters, string]> = [
+  ["from", "from"], ["subject", "subject"], ["q", "q"], ["to", "to"], ["body", "body"],
+  ["excludeFrom", "exclude_from"], ["excludeSubject", "exclude_subject"],
+  ["attachmentName", "attachment_name"], ["attachmentType", "attachment_type"],
+  ["hasAttachments", "has_attachments"], ["hasCode", "has_code"], ["hasLink", "has_link"],
+  ["sinceTime", "since"], ["until", "until"],
+];
+
+function filterParams(f: MessageFilters): URLSearchParams {
+  const p = new URLSearchParams();
+  for (const [key, param] of FILTER_PARAMS) {
+    const v = f[key];
+    if (v === undefined || v === null || v === "") continue;
+    p.set(param, typeof v === "boolean" ? String(v) : String(v));
+  }
+  return p;
+}
+
+const toSummary = (m: any): MessageSummary => ({
+  id: m.id, from: m.from, subject: m.subject,
+  date: m.date ?? null, hasAttachments: Boolean(m.has_attachments),
+});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -112,13 +141,14 @@ export class TempMail {
   private async request<T>(
     path: string,
     init: RequestInit = {},
-    opts: { raw?: boolean; timeoutMs?: number } = {}
+    opts: { raw?: boolean; timeoutMs?: number; retries?: number } = {}
   ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     const timeoutMs = opts.timeoutMs ?? this.timeout;
     let lastError: Error | null = null;
 
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+    const maxRetries = opts.retries ?? this.maxRetries;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         // 500ms, 1s, 2s ... capped so a retry storm cannot stall a test suite.
         await sleep(Math.min(500 * 2 ** (attempt - 1), 4000));
@@ -140,7 +170,7 @@ export class TempMail {
           const err = await this.toError(res);
           // Refusals are final. Only transient conditions are worth retrying.
           const retryable = res.status === 429 || res.status >= 500;
-          if (!retryable || attempt === this.maxRetries) throw err;
+          if (!retryable || attempt === maxRetries) throw err;
           lastError = err;
           continue;
         }
@@ -156,7 +186,7 @@ export class TempMail {
           ? new TimeoutError(`Request to ${path} timed out after ${timeoutMs}ms`)
           : new TempMailError(err?.message ?? "Network error");
 
-        if (attempt === this.maxRetries) throw lastError;
+        if (attempt === maxRetries) throw lastError;
       }
     }
 
@@ -197,26 +227,54 @@ export class TempMail {
     return { address: r.address, createdAt: r.created_at, expiresAt: r.expires_at };
   }
 
+  /**
+   * Delete an inbox. Deleting one that is already gone is not an error (it
+   * returns false), so cleanup code never fails over the thing it cleans up.
+   */
   async deleteInbox(address: string): Promise<boolean> {
-    const r = await this.request<any>(`/inboxes/${encodeURIComponent(address)}`, {
-      method: "DELETE",
-    });
-    return Boolean(r.success);
+    try {
+      const r = await this.request<any>(`/inboxes/${encodeURIComponent(address)}`, {
+        method: "DELETE",
+      });
+      return Boolean(r.success);
+    } catch (err) {
+      if (err instanceof NotFoundError) return false;
+      throw err;
+    }
   }
 
   /* ===================== messages ===================== */
 
   async getMessages(address: string, limit = 100): Promise<MessageSummary[]> {
+    return this.listMessages(address, { limit });
+  }
+
+  /**
+   * Messages in an inbox, newest first unless `order: "oldest"`, narrowed by
+   * any of the search filters.
+   *
+   * ```ts
+   * await client.listMessages(inbox.address, { from: "github", hasCode: true });
+   * ```
+   */
+  async listMessages(address: string, options: ListOptions = {}): Promise<MessageSummary[]> {
     const r = await this.request<any>(
-      `/inboxes/${encodeURIComponent(address)}/messages?limit=${limit}`
+      `/inboxes/${encodeURIComponent(address)}/messages?${this.listParams(options)}`
     );
-    return (r.messages ?? []).map((m: any) => ({
-      id: m.id,
-      from: m.from,
-      subject: m.subject,
-      date: m.date,
-      hasAttachments: m.has_attachments,
-    }));
+    return (r.messages ?? []).map(toSummary);
+  }
+
+  private listParams(options: ListOptions): URLSearchParams {
+    const p = filterParams(options);
+    if (options.limit !== undefined) {
+      if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 200) {
+        throw new RangeError("limit must be between 1 and 200");
+      }
+      p.set("limit", String(options.limit));
+    }
+    if (options.offset !== undefined) p.set("offset", String(options.offset));
+    if (options.order !== undefined) p.set("order", options.order);
+    return p;
   }
 
   async getMessage(address: string, messageId: string): Promise<Message> {
@@ -236,34 +294,72 @@ export class TempMail {
   }
 
   /**
-   * Wait for the next message, replacing a polling loop with one call.
+   * Wait for a message, replacing a polling loop with one call.
+   *
+   * Mail that ALREADY arrived counts: in a test the email often lands before
+   * the wait starts, and the server's long poll only signals mail arriving.
+   * With a filter the listing is polled, because the long poll cannot
+   * filter. The timeout (seconds, default 60) is honoured in full, across as
+   * many requests as it takes. A short 429 (too many waits open on one key)
+   * pauses and keeps waiting rather than failing.
    *
    * Returns null on timeout rather than throwing, because nothing went wrong:
-   * the mail simply has not arrived. That lets a caller loop or assert
-   * without wrapping this in a try/catch.
-   *
-   * The HTTP timeout is set above the wait window so the connection is not
-   * cut while the server is still legitimately holding it open.
+   * the mail simply has not arrived.
    */
   async waitForMessage(
     address: string,
     options: WaitOptions = {}
   ): Promise<MessageSummary | null> {
-    const timeout = Math.min(options.timeout ?? 30, MAX_WAIT_SECONDS);
-    const params = new URLSearchParams({ timeout: String(timeout) });
-    if (options.since) params.set("since", options.since);
+    const timeoutSec = options.timeout ?? 60;
+    const start = Date.now();
+    const deadline = start + timeoutSec * 1000;
+    const filters = filterParams(options);
+    const filtered = [...filters.keys()].length > 0;
+    const path = `/inboxes/${encodeURIComponent(address)}`;
+    const listing = new URLSearchParams(filters);
+    // Two, so the message to skip (since) does not hide the one before it.
+    listing.set("limit", options.since ? "2" : "1");
 
-    const r = await this.request<any>(
-      `/inboxes/${encodeURIComponent(address)}/wait?${params}`,
-      {},
-      { timeoutMs: (timeout + 10) * 1000 }
-    );
-
-    if (!r.message) return null;
-    return {
-      id: r.message.id, from: r.message.from, subject: r.message.subject,
-      date: r.message.date, hasAttachments: r.message.has_attachments,
+    const pick = (msgs: any[] | undefined): MessageSummary | null => {
+      const m = (msgs ?? []).find((x) => x && x.id !== options.since);
+      return m ? toSummary(m) : null;
     };
+
+    // A short 429 means "try again in a moment"; longer limits are thrown.
+    // Resolves to undefined after pausing when the server said it is busy.
+    const attempt = async <T>(p: string, timeoutMs?: number): Promise<T | undefined> => {
+      try {
+        return await this.request<T>(p, {}, { retries: 0, timeoutMs });
+      } catch (err) {
+        if (!(err instanceof RateLimitError)) throw err;
+        const pause = err.retryAfter ?? DEFAULT_BACKOFF;
+        if (pause > MAX_BACKOFF) throw err;
+        const left = deadline - Date.now();
+        if (left > 0) await sleep(Math.min(left, pause * 1000));
+        return undefined;
+      }
+    };
+
+    const first = await attempt<any>(`${path}/messages?${listing}`);
+    const already = pick(first?.messages);
+    if (already) return already;
+
+    while (Date.now() < deadline) {
+      const left = deadline - Date.now();
+      if (filtered) {
+        await sleep(Math.min(left, POLL_INTERVAL_MS));
+        const page = await attempt<any>(`${path}/messages?${listing}`);
+        const m = pick(page?.messages);
+        if (m) return m;
+      } else {
+        const secs = Math.max(1, Math.min(MAX_SERVER_WAIT, Math.ceil(left / 1000)));
+        const params = new URLSearchParams({ timeout: String(secs) });
+        if (options.since) params.set("since", options.since);
+        const r = await attempt<any>(`${path}/wait?${params}`, (secs + 10) * 1000);
+        if (r && r.timed_out !== true && r.message) return toSummary(r.message);
+      }
+    }
+    return null;
   }
 
   /**
@@ -282,6 +378,27 @@ export class TempMail {
     if (!message) return null;
     const otp = await this.getOtp(address, message.id);
     return { message, code: otp.code, confidence: otp.confidence };
+  }
+
+  /**
+   * Wait for a message and return just its verification code.
+   *
+   * Throws rather than returning an empty value: a NoMessageError when
+   * nothing arrived in time, an ExtractionError when the mail held no code
+   * the extractor could trust. A wrong code fails a test far from its cause.
+   */
+  async waitForCode(address: string, options: WaitOptions = {}): Promise<string> {
+    const r = await this.waitForOtp(address, options);
+    if (!r) {
+      throw new NoMessageError(`No matching message arrived at ${address} within ${options.timeout ?? 60}s`);
+    }
+    if (!r.code) {
+      throw new ExtractionError(
+        `Message ${r.message.id} arrived but no verification code could be extracted from it`,
+        r.message.id, r.confidence,
+      );
+    }
+    return r.code;
   }
 
   /**

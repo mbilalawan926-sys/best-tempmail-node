@@ -1,6 +1,6 @@
 {
   "name": "best-tempmail",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Disposable email inboxes for automated testing. Create inboxes, wait for mail, extract verification codes.",
   "keywords": [
     "temp-mail",
@@ -40,7 +40,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node scripts/rename-esm.js",
-    "test": "node test/smoke.js",
+    "test": "node test/smoke.js && node --test test/contract.mjs",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {

@@ -13,6 +13,8 @@ export {
   NotFoundError,
   RateLimitError,
   TimeoutError,
+  NoMessageError,
+  ExtractionError,
 } from "./errors.js";
 
 export { verifyWebhookSignature, parseWebhook } from "./webhooks.js";
@@ -34,4 +36,6 @@ export type {
   RateLimit,
   WaitOptions,
   CreateInboxOptions,
+  ListOptions,
+  MessageFilters,
 } from "./types.js";
